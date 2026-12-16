@@ -296,7 +296,16 @@ npx -y firebase-tools@latest deploy --project roume-3611b
 
 ---
 
+## 👥 Integrantes do Grupo
+
+- Aleff Teixeira de Souza
+- Marco Antonio Lopes Correa
+- Felipe Gabriel Oliveira Barbosa
+- Allan Vinícios Marques Ferreira
+
+---
+
 <div align="center">
-  <p>Projeto Integrador • Desenvolvido por <a href="https://github.com/MarcoCorreaz">Marco Correaz</a></p>
+  <p>Projeto Integrador • ROUME</p>
   <p><a href="https://roume-3611b.web.app">roume-3611b.web.app</a></p>
 </div>
