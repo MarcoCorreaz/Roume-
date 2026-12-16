@@ -1,0 +1,29 @@
+server:
+  port: ${PORT:8080}
+
+spring:
+  application:
+    name: roume-backend
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+    operations-sorter: method
+
+roume:
+  firebase:
+    project-id: ${FIREBASE_PROJECT_ID:roume-3611b}
+    credentials-path: ${GOOGLE_APPLICATION_CREDENTIALS:}
+    credentials-json: ${FIREBASE_SERVICE_ACCOUNT_JSON:}
+  storage:
+    mode: ${ROUME_STORAGE_MODE:auto}
+  webhook:
+    secret: ${ROUME_WEBHOOK_SECRET:}
+  cors:
+    allowed-origins:
+      - https://roume-3611b.web.app
+      - https://roume-3611b.firebaseapp.com
+      - http://localhost:5173
+      - http://localhost:3000

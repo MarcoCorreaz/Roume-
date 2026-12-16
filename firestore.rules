@@ -1,0 +1,326 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model (ROUME Real-Estate Maintenance Triage)
+    // ===============================================================
+    //
+    // Multi-tenant workspace model:
+    //   Every document lives under workspaces/{workspaceId}, where
+    //   workspaceId MUST equal request.auth.uid (supports both Email/Password
+    //   operators and isolated Anonymous demo sessions).
+    //
+    // 1. Collection: workspaces
+    //    Document ID: {workspaceId} (must match request.auth.uid)
+    //    Operations: read, create, update (delete denied)
+    //    Fields:
+    //      - agencyName: string (required, 1..120 chars)
+    //      - ownerEmail: string (required, 0..200 chars)
+    //      - seeded: bool (required)
+    //      - createdAt: string (required, 1..64 chars, immutable on update)
+    //      - updatedAt: string (required, 1..64 chars)
+    //
+    // 2. Collection: workspaces/{workspaceId}/config
+    //    Document ID: system (only 'system' is allowed)
+    //    Operations: read, create, update (delete denied)
+    //    Fields:
+    //      - limite_aprovacao: number (required, 0..100000)
+    //      - bloquear_estrutural: bool (required)
+    //      - bloquear_condominio: bool (required)
+    //      - sla_critica_horas: number (required, 1..168)
+    //      - sla_alta_horas: number (required, 1..168)
+    //      - sla_media_horas: number (required, 1..336)
+    //      - updated_at: string (required, 1..64 chars)
+    //      - updated_by: string (required, 1..120 chars)
+    //
+    // 3. Collection: workspaces/{workspaceId}/imoveis
+    //    Document ID: {imovelId}
+    //    Operations: read, create, update, delete
+    //    Fields:
+    //      - codigo: string (required, 2..30 chars)
+    //      - titulo: string (required, 2..120 chars)
+    //      - endereco: string (required, 2..200 chars)
+    //      - bairro: string (required, 1..80 chars)
+    //      - proprietario: string (required, 2..100 chars)
+    //      - inquilino: string (required, 0..100 chars)
+    //      - email_inquilino: string (required, 0..150 chars)
+    //      - status: string (required, in ['LOCADO', 'DISPONIVEL', 'MANUTENCAO'])
+    //      - created_at: string (required, 1..64 chars, immutable on update)
+    //
+    // 4. Collection: workspaces/{workspaceId}/chamados
+    //    Document ID: {chamadoId}
+    //    Operations: read, create, update, delete
+    //    Fields:
+    //      - codigo: string (required, 3..32 chars)
+    //      - imovel_id: string (required, 2..40 chars)
+    //      - imovel_nome: string (required, 0..140 chars)
+    //      - morador_nome: string (required, 1..100 chars)
+    //      - morador_email: string (required, 0..150 chars)
+    //      - categoria: string (required, 2..60 chars)
+    //      - urgencia: string (required, in ['BAIXA', 'MEDIA', 'ALTA', 'CRITICA'])
+    //      - responsabilidade: string (required, in ['PROPRIETARIO', 'INQUILINO', 'CONDOMINIO'])
+    //      - descricao_problema: string (required, 5..2000 chars)
+    //      - parecer_ia: string (required, 5..3000 chars)
+    //      - orcamento_ia: number (required, 0..200000)
+    //      - limite_no_momento: number (required, 0..100000)
+    //      - url_foto: null or string (optional, <= 350000 chars)
+    //      - status: string (required, in ['APROVADO_SISTEMA', 'AGUARDANDO_APROVACAO', 'APROVADO_AGENCIA', 'REVISAO_MANUAL', 'CONCLUIDO'])
+    //      - prestador_sugerido: string (required, 0..120 chars)
+    //      - custo_final: null or number (optional, 0..200000)
+    //      - observacoes: list (required, <= 50 items)
+    //      - created_at: string (required, 1..64 chars, immutable on update)
+    //      - updated_at: string (required, 1..64 chars)
+    //
+    // 5. Collection: workspaces/{workspaceId}/auditoria
+    //    Document ID: {logId}
+    //    Operations: read, create (append-only; update and delete denied)
+    //    Fields:
+    //      - acao: string (required, 2..80 chars)
+    //      - entidade: string (required, 2..40 chars)
+    //      - entidade_id: string (required, 1..80 chars)
+    //      - detalhes: string (required, 1..500 chars)
+    //      - autor: string (required, 1..120 chars)
+    //      - created_at: string (required, 1..64 chars)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(workspaceId) {
+      return isAuthenticated() && request.auth.uid == workspaceId;
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isNumberInRange(val, minVal, maxVal) {
+      return (val is int || val is float) && val >= minVal && val <= maxVal;
+    }
+
+    function isValidList(val, maxSize) {
+      return val is list && val.size() <= maxSize;
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // ===============================================================
+    // Domain Validators (Called on BOTH create and update)
+    // ===============================================================
+
+    function isValidWorkspace(data) {
+      let keys = ['agencyName', 'ownerEmail', 'seeded', 'createdAt', 'updatedAt'];
+      return hasRequiredFields(data, keys) &&
+             hasOnlyAllowedFields(data, keys) &&
+             isValidString(data.agencyName, 1, 120) &&
+             isValidString(data.ownerEmail, 0, 200) &&
+             data.seeded is bool &&
+             isValidString(data.createdAt, 1, 64) &&
+             isValidString(data.updatedAt, 1, 64);
+    }
+
+    function isValidSystemConfig(data) {
+      let keys = [
+        'limite_aprovacao',
+        'bloquear_estrutural',
+        'bloquear_condominio',
+        'sla_critica_horas',
+        'sla_alta_horas',
+        'sla_media_horas',
+        'updated_at',
+        'updated_by'
+      ];
+      return hasRequiredFields(data, keys) &&
+             hasOnlyAllowedFields(data, keys) &&
+             isNumberInRange(data.limite_aprovacao, 0, 100000) &&
+             data.bloquear_estrutural is bool &&
+             data.bloquear_condominio is bool &&
+             isNumberInRange(data.sla_critica_horas, 1, 168) &&
+             isNumberInRange(data.sla_alta_horas, 1, 168) &&
+             isNumberInRange(data.sla_media_horas, 1, 336) &&
+             isValidString(data.updated_at, 1, 64) &&
+             isValidString(data.updated_by, 1, 120);
+    }
+
+    function isValidImovel(data) {
+      let keys = [
+        'codigo',
+        'titulo',
+        'endereco',
+        'bairro',
+        'proprietario',
+        'inquilino',
+        'email_inquilino',
+        'status',
+        'created_at'
+      ];
+      return hasRequiredFields(data, keys) &&
+             hasOnlyAllowedFields(data, keys) &&
+             isValidString(data.codigo, 2, 30) &&
+             isValidString(data.titulo, 2, 120) &&
+             isValidString(data.endereco, 2, 200) &&
+             isValidString(data.bairro, 1, 80) &&
+             isValidString(data.proprietario, 2, 100) &&
+             isValidString(data.inquilino, 0, 100) &&
+             isValidString(data.email_inquilino, 0, 150) &&
+             data.status in ['LOCADO', 'DISPONIVEL', 'MANUTENCAO'] &&
+             isValidString(data.created_at, 1, 64);
+    }
+
+    function isValidChamado(data) {
+      let requiredKeys = [
+        'codigo',
+        'imovel_id',
+        'imovel_nome',
+        'morador_nome',
+        'morador_email',
+        'categoria',
+        'urgencia',
+        'responsabilidade',
+        'descricao_problema',
+        'parecer_ia',
+        'orcamento_ia',
+        'limite_no_momento',
+        'status',
+        'prestador_sugerido',
+        'observacoes',
+        'created_at',
+        'updated_at'
+      ];
+      let allowedKeys = [
+        'codigo',
+        'imovel_id',
+        'imovel_nome',
+        'morador_nome',
+        'morador_email',
+        'categoria',
+        'urgencia',
+        'responsabilidade',
+        'descricao_problema',
+        'parecer_ia',
+        'orcamento_ia',
+        'limite_no_momento',
+        'url_foto',
+        'status',
+        'prestador_sugerido',
+        'custo_final',
+        'observacoes',
+        'created_at',
+        'updated_at'
+      ];
+      return hasRequiredFields(data, requiredKeys) &&
+             hasOnlyAllowedFields(data, allowedKeys) &&
+             isValidString(data.codigo, 3, 32) &&
+             isValidString(data.imovel_id, 2, 40) &&
+             isValidString(data.imovel_nome, 0, 140) &&
+             isValidString(data.morador_nome, 1, 100) &&
+             isValidString(data.morador_email, 0, 150) &&
+             isValidString(data.categoria, 2, 60) &&
+             data.urgencia in ['BAIXA', 'MEDIA', 'ALTA', 'CRITICA'] &&
+             data.responsabilidade in ['PROPRIETARIO', 'INQUILINO', 'CONDOMINIO'] &&
+             isValidString(data.descricao_problema, 5, 2000) &&
+             isValidString(data.parecer_ia, 5, 3000) &&
+             isNumberInRange(data.orcamento_ia, 0, 200000) &&
+             isNumberInRange(data.limite_no_momento, 0, 100000) &&
+             (!('url_foto' in data) || data.url_foto == null || (data.url_foto is string && data.url_foto.size() <= 350000)) &&
+             data.status in ['APROVADO_SISTEMA', 'AGUARDANDO_APROVACAO', 'APROVADO_AGENCIA', 'REVISAO_MANUAL', 'CONCLUIDO'] &&
+             isValidString(data.prestador_sugerido, 0, 120) &&
+             (!('custo_final' in data) || data.custo_final == null || isNumberInRange(data.custo_final, 0, 200000)) &&
+             isValidList(data.observacoes, 50) &&
+             isValidString(data.created_at, 1, 64) &&
+             isValidString(data.updated_at, 1, 64);
+    }
+
+    function isValidAuditoria(data) {
+      let keys = [
+        'acao',
+        'entidade',
+        'entidade_id',
+        'detalhes',
+        'autor',
+        'created_at'
+      ];
+      return hasRequiredFields(data, keys) &&
+             hasOnlyAllowedFields(data, keys) &&
+             isValidString(data.acao, 2, 80) &&
+             isValidString(data.entidade, 2, 40) &&
+             isValidString(data.entidade_id, 1, 80) &&
+             isValidString(data.detalhes, 1, 500) &&
+             isValidString(data.autor, 1, 120) &&
+             isValidString(data.created_at, 1, 64);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /workspaces/{workspaceId} {
+      allow read: if isOwner(workspaceId);
+      allow create: if isOwner(workspaceId) && isValidWorkspace(request.resource.data);
+      allow update: if isOwner(workspaceId) &&
+                       isValidWorkspace(request.resource.data) &&
+                       areImmutableFieldsUnchanged(['createdAt']);
+      allow delete: if false;
+
+      // System triage configuration (singleton docId == 'system')
+      match /config/system {
+        allow read: if isOwner(workspaceId);
+        allow create: if isOwner(workspaceId) && isValidSystemConfig(request.resource.data);
+        allow update: if isOwner(workspaceId) && isValidSystemConfig(request.resource.data);
+        allow delete: if false;
+      }
+
+      // Managed properties
+      match /imoveis/{imovelId} {
+        allow read: if isOwner(workspaceId);
+        allow create: if isOwner(workspaceId) && isValidImovel(request.resource.data);
+        allow update: if isOwner(workspaceId) &&
+                         isValidImovel(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['created_at']);
+        allow delete: if isOwner(workspaceId);
+      }
+
+      // Maintenance triage tickets
+      match /chamados/{chamadoId} {
+        allow read: if isOwner(workspaceId);
+        allow create: if isOwner(workspaceId) && isValidChamado(request.resource.data);
+        allow update: if isOwner(workspaceId) &&
+                         isValidChamado(request.resource.data) &&
+                         areImmutableFieldsUnchanged(['created_at']);
+        allow delete: if isOwner(workspaceId);
+      }
+
+      // Append-only audit log
+      match /auditoria/{logId} {
+        allow read: if isOwner(workspaceId);
+        allow create: if isOwner(workspaceId) && isValidAuditoria(request.resource.data);
+        allow update, delete: if false;
+      }
+    }
+
+    // ===============================================================
+    // Default Deny
+    // ===============================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
